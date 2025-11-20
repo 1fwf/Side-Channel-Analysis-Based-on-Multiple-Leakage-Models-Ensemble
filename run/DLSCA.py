@@ -1,4 +1,7 @@
 import os
+
+import numpy as np
+
 from utils.file_loader import load_trs_to_dict
 from utils.file_loader import save_dict_to_hdf5
 from utils.file_loader import load_hdf5_to_dict
@@ -7,16 +10,16 @@ from attacker import DLSCA
 from attacker.network import NETWORK
 
 
-def prepare_data_software(leakage_model='sbox_in'):
+def prepare_data_software(leakage_model):
     target_byte = 0
     midvalue_name = leakage_model
-    trsfile_path = '../dataset/AES_MASK_OSR_60000+Trim.trs'
+    trsfile_path = '../dataset/AES_MASK_OSR_60000+Trim2.trs'
     trs_dict = load_trs_to_dict(trsfile_path)
 
     traces = trs_dict['TRACES']
-    # 使用正确的键名 'Plaintext'
+    # Use correct key name 'Plaintext'
     plaintext = trs_dict['PARAM']['Plaintext']
-    main_key = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10]
+    main_key = [0x01, 0x23, 0xE0, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10]
     data_manager = DataManager(traces, plaintext, main_key=main_key, midvalue_name=midvalue_name,
                                target_byte=target_byte)
     profile_index_start = 0
@@ -35,7 +38,7 @@ def prepare_data_software(leakage_model='sbox_in'):
 #     trs_dict = load_trs_to_dict(trsfile_path)
 #
 #     traces = trs_dict['TRACES']
-#     # 硬件实现可能使用 'Ciphertext' 而不是 'ciphertext'
+#     # Hardware implementation may use 'Ciphertext' instead of 'ciphertext'
 #     if 'Ciphertext' in trs_dict['PARAM']:
 #         ciphertext = trs_dict['PARAM']['Ciphertext']
 #     elif 'ciphertext' in trs_dict['PARAM']:
@@ -69,12 +72,17 @@ def test_DLSCA_steps(attack_datasets, attacker):
     if not isinstance(attack_datasets, list):
         attack_datasets = [attack_datasets]
 
-    # 提取所有数据集的轨迹和中间值
+    # Extract traces and midvalues from all datasets
+    for dataset in attack_datasets:
+        shuffle_indices = np.random.permutation(dataset['traces'].shape[0])
+        dataset['traces']=dataset['traces'][shuffle_indices]
+        dataset['midvalue']=dataset['midvalue'][shuffle_indices]
+
     traces_list = [dataset['traces'] for dataset in attack_datasets]
     midvalue_list = [dataset['midvalue'] for dataset in attack_datasets]
 
-    # 使用第一个数据集的真实密钥
-    real_key = attack_datasets[0]['round_key'] if 'round_key' in attack_datasets[0] else None
+    # Use real key from first dataset
+    real_key = 0x01
 
     attack_gen = attacker.attack_steps(traces_list, midvalue_list, attack_steps, real_key)
     try:
@@ -93,45 +101,45 @@ def test_DLSCA_AC(profile_traces, profile_label, attacker):
 
 
 def test_models(model_paths, attack_dataset_paths, profile_dataset_paths=None,
-                epochs=200, batch_size=200, learning_rate=0.00001):
+                epochs=600, batch_size=200, learning_rate=0.00001):
     """
-    统一的模型测试函数
+    Unified model testing function
 
-    参数:
-    - model_paths: 模型路径列表，单个或多个
-    - attack_dataset_paths: 攻击数据集路径列表，与模型一一对应
-    - profile_dataset_paths: 建模数据集路径列表（可选，用于准确率测试）
-    - epochs, batch_size, learning_rate: 攻击器参数
+    Parameters:
+    - model_paths: list of model paths, single or multiple
+    - attack_dataset_paths: list of attack dataset paths, corresponding to models one by one
+    - profile_dataset_paths: list of profiling dataset paths (optional, for accuracy testing)
+    - epochs, batch_size, learning_rate: attacker parameters
     """
     if not isinstance(model_paths, list):
         model_paths = [model_paths]
     if not isinstance(attack_dataset_paths, list):
         attack_dataset_paths = [attack_dataset_paths]
 
-    # 检查模型和数据集数量匹配
+    # Check if number of models matches number of attack datasets
     assert len(model_paths) == len(attack_dataset_paths), \
-        "模型数量必须与攻击数据集数量相同"
+        "Number of models must match number of attack datasets"
 
-    # 创建攻击器
+    # Create attacker
     attacker = DLSCA.Attacker(epochs, batch_size, learning_rate)
 
-    # 加载模型
+    # Load models
     attacker.load_models(model_paths)
 
-    # 加载攻击数据集
+    # Load attack datasets
     attack_datasets = [load_hdf5_to_dict(path) for path in attack_dataset_paths]
 
-    # 测试逐步攻击
+    # Test step-by-step attack
     print("Step-by-step attack:")
     test_DLSCA_steps(attack_datasets, attacker)
 
-    # 如果提供了建模数据集，测试准确率
+    # Test accuracy if profiling datasets are provided
     if profile_dataset_paths:
         if not isinstance(profile_dataset_paths, list):
             profile_dataset_paths = [profile_dataset_paths]
 
         assert len(model_paths) == len(profile_dataset_paths), \
-            "模型数量必须与建模数据集数量相同"
+            "Number of models must match number of profiling datasets"
 
         for i, path in enumerate(profile_dataset_paths):
             profile_dataset = load_hdf5_to_dict(path)
@@ -144,36 +152,36 @@ def test_models(model_paths, attack_dataset_paths, profile_dataset_paths=None,
 def run_single_experiment(data_prepare_function, network_model, leakage_model, implementation_type,
                           model_save_directory, profile_dataset_save_directory, attack_dataset_save_directory):
     """
-    运行单个实验：准备数据、训练模型、保存结果
+    Run single experiment: prepare data, train model, save results
 
-    参数:
-    - data_prepare_function: 数据准备函数
-    - network_model: 网络模型名称
-    - leakage_model: 泄露模型名称
-    - implementation_type: 实现类型（software/hardware）
-    - model_save_directory: 模型保存目录
-    - profile_dataset_save_directory: 建模数据集保存目录
-    - attack_dataset_save_directory: 攻击数据集保存目录
+    Parameters:
+    - data_prepare_function: data preparation function
+    - network_model: network model name
+    - leakage_model: leakage model name
+    - implementation_type: implementation type (software/hardware)
+    - model_save_directory: model save directory
+    - profile_dataset_save_directory: profiling dataset save directory
+    - attack_dataset_save_directory: attack dataset save directory
     """
-    # 创建保存目录
+    # Create save directories
     os.makedirs(model_save_directory, exist_ok=True)
     os.makedirs(profile_dataset_save_directory, exist_ok=True)
     os.makedirs(attack_dataset_save_directory, exist_ok=True)
 
-    # 准备数据
+    # Prepare data
     profile_dataset, attack_dataset = data_prepare_function(leakage_model)
 
-    # 生成文件名（使用网络模型和泄露模型）
+    # Generate filenames (using network model and leakage model)
     base_filename = f"{implementation_type}_{network_model}_{leakage_model}"
 
-    # 保存数据集
+    # Save datasets
     profile_save_path = os.path.join(profile_dataset_save_directory, f'{base_filename}_profile.h5')
     attack_save_path = os.path.join(attack_dataset_save_directory, f'{base_filename}_attack.h5')
 
     save_dict_to_hdf5(profile_dataset, profile_save_path)
     save_dict_to_hdf5(attack_dataset, attack_save_path)
 
-    # 训练模型
+    # Train model
     model_path = os.path.join(model_save_directory, f'{base_filename}_model.h5')
     epochs = 200
     batch_size = 200
@@ -196,7 +204,7 @@ def run_single_experiment(data_prepare_function, network_model, leakage_model, i
 
 
 def main():
-    # 配置参数
+    # Configuration parameters
     model_save_directory = '../saved_models'
     profile_dataset_save_directory = '../saved_datasets/profile'
     attack_dataset_save_directory = '../saved_datasets/attack'
@@ -204,47 +212,48 @@ def main():
     batch_size = 200
     learning_rate = 0.00001
 
-    # 选择运行模式
-    # True: 直接测试已有模型
-    # False: 训练新模型并测试
-    DIRECT_TEST_MODE = True  # 修改这个变量来切换模式
+    # Select run mode
+    # True: directly test existing models
+    # False: train new models and test
+    DIRECT_TEST_MODE = True  # Change this variable to switch modes
 
     if not DIRECT_TEST_MODE:
-        # 训练新模型并测试
+        # Train new models and test
 
-        # 定义实验配置
+        # Define experiment configurations
         experiments = [
-            {
-                'data_prepare_function': prepare_data_software,
-                'network_model': 'CNN1',
-                'leakage_model': 'sbox_out',
-                'implementation_type': 'software'
-            },
-            {
-                'data_prepare_function': prepare_data_software,
-                'network_model': 'CNN1',
-                'leakage_model': 'sbox_in',
-                'implementation_type': 'software'
-            },
             {
                 'data_prepare_function': prepare_data_software,
                 'network_model': 'CNN1',
                 'leakage_model': 'sbox_in_hw',
                 'implementation_type': 'software'
             },
-            {
-                'data_prepare_function': prepare_data_software,
-                'network_model': 'CNN1',
-                'leakage_model': 'sbox_out_hw',
-                'implementation_type': 'software'
-            },
-            # 可以添加更多实验配置
+            # {
+            #     'data_prepare_function': prepare_data_software,
+            #     'network_model': 'MLP1',
+            #     'leakage_model': 'sbox_in',
+            #     'implementation_type': 'software'
+            # },
+            # {
+            #     'data_prepare_function': prepare_data_software,
+            #     'network_model': 'MLP1',
+            #     'leakage_model': 'sbox_in_hw',
+            #     'implementation_type': 'software'
+            # },
+            # {
+            #     'data_prepare_function': prepare_data_software,
+            #     'network_model': 'MLP1',
+            #     'leakage_model': 'sbox_out_hw',
+            #     'implementation_type': 'software'
+            # },
+
+            # Can add more experiment configurations
         ]
 
-        # 存储所有实验的结果
+        # Store results of all experiments
         experiment_results = []
 
-        # 运行所有实验
+        # Run all experiments
         for experiment in experiments:
             print(
                 f"\nRunning experiment: {experiment['implementation_type']} - {experiment['network_model']} - {experiment['leakage_model']}")
@@ -268,13 +277,13 @@ def main():
                 'attack_path': attack_path
             })
 
-        # 测试所有新训练的模型
-        print("\n=== 测试所有新训练的模型 ===")
+        # Test all newly trained models
+        print("\n=== Testing All Newly Trained Models ===")
 
-        # 测试单个模型
+        # Test single models
         for result in experiment_results:
             print(
-                f"\n--- 测试单个模型: {result['implementation_type']} - {result['network_model']} - {result['leakage_model']} ---")
+                f"\n--- Testing Single Model: {result['implementation_type']} - {result['network_model']} - {result['leakage_model']} ---")
             test_models(
                 model_paths=result['model_path'],
                 attack_dataset_paths=result['attack_path'],
@@ -282,48 +291,25 @@ def main():
                 epochs=epochs, batch_size=batch_size, learning_rate=learning_rate
             )
 
-        # # 测试所有模型的集成
-        # print("\n=== 测试所有模型的集成 ===")
-        # model_paths = [result['model_path'] for result in experiment_results]
-        # attack_dataset_paths = [result['attack_path'] for result in experiment_results]
-        # profile_dataset_paths = [result['profile_path'] for result in experiment_results]
-        #
-        # test_models(
-        #     model_paths=model_paths,
-        #     attack_dataset_paths=attack_dataset_paths,
-        #     profile_dataset_paths=profile_dataset_paths,
-        #     epochs=epochs, batch_size=batch_size, learning_rate=learning_rate
-        # )
-
     else:
-        print("=== 直接测试已有模型 ===")
+        print("=== Directly Testing Existing Models ===")
 
-        # 单个模型测试
-        # print("\n--- 单个模型测试 ---")
-        # test_models(
-        #     model_paths=[
-        #         '../saved_models/software_MLP1_sbox_out_model.h5',
-        #
-        #     ],
-        #     attack_dataset_paths=[
-        #         '../saved_datasets/attack/software_MLP1_sbox_out_attack.h5',
-        #
-        #     ],
-        #     epochs=epochs, batch_size=batch_size, learning_rate=learning_rate
-        # )
-
-        # 多个模型集成测试
-        print("\n--- 多个模型集成测试 ---")
+        # Multiple model ensemble testing
+        print("\n--- Multiple Model Ensemble Testing ---")
         test_models(
             model_paths=[
-                'D:/上传/sca_scripts/saved_models/software_CNN1_sbox_out_model.h5',
-                'D:/上传/sca_scripts/saved_models/software_CNN1_sbox_in_model.h5',
-                # 添加更多模型路径...
+                '../saved_models/software_MLP1_sbox_in_model.h5',
+                # '../saved_models/software_MLP1_sbox_out_model.h5',
+                # '../saved_models/software_MLP1_sbox_in_hw_model.h5',
+                '../saved_models/software_MLP1_sbox_out_hw_model.h5',
+                # Add more model paths...
             ],
             attack_dataset_paths=[
-                'D:/上传/sca_scripts/saved_datasets/attack/software_CNN1_sbox_out_attack.h5',
-                'D:/上传/sca_scripts/saved_datasets/attack/software_CNN1_sbox_in_attack.h5',
-                # 添加更多对应的攻击数据集路径...
+                '../saved_datasets/attack/software_MLP1_sbox_in_attack.h5',
+                # '../saved_datasets/attack/software_MLP1_sbox_out_attack.h5',
+                # '../saved_datasets/attack/software_MLP1_sbox_in_hw_attack.h5',
+                '../saved_datasets/attack/software_MLP1_sbox_out_hw_attack.h5',
+                # Add more corresponding attack dataset paths...
             ],
             epochs=epochs, batch_size=batch_size, learning_rate=learning_rate
         )
